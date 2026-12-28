@@ -1,10 +1,11 @@
 <template>
-  <div class="stack lg">
+  <!-- During a tutorial the bills are made up: their links and downloads do nothing -->
+  <div class="stack lg" @click.capture="holdLinks">
     <!-- Tenant portal, Utility bills (api/tenant.js -> api/_bills.js, 7 Dec 2026). The bills Operations save on this booking in the
          PMS show here at once. The tenant pays by QR or bank transfer (no payment gateway) and uploads the receipt: it goes to
          Accounting as a Pending offline payment, and the bill turns Paid only when Accounting set that payment to Checked. -->
     <div class="page-head" v-if="!paying"><h1 class="hi">Bills</h1><p class="soft">{{ info?.rent ? 'Your rent, electricity, water, sewerage and internet bills.' : 'Your electricity, water, sewerage and internet bills.' }}</p></div>
-    <Loader :loading="loading" :error="error" :count="2" :rows="3" @retry="load">
+    <Loader :loading="loading && !demo" :error="demo ? '' : error" :count="2" :rows="3" @retry="load">
       <div v-if="info" class="stack">
         <div v-if="msg" class="ok pop" role="status">✓ {{ msg }}</div>
 
@@ -13,13 +14,17 @@
           <section class="card pad due" v-if="info.toPay > 0">
             <div><p class="soft">To pay</p><div class="amount num">{{ rm(info.toPay) }}</div>
               <p class="soft small">{{ dueCount === 1 ? '1 bill' : dueCount + ' bills' }} not paid yet</p></div>
-            <button type="button" class="btn" @click="startPay"><span v-html="icon('pay', 20)"></span>Pay bills</button>
+            <button type="button" class="btn" data-tour="pay" @click="startPay"><span v-html="icon('pay', 20)"></span>Pay bills</button>
           </section>
+
+          <!-- 24 Dec 2026 (Khairul): To pay first, then the other stays, then the switcher -->
+          <OtherStayBills v-if="!demo" />
+          <StaySwitcher />
 
           <!-- 15 Dec 2026 (Khairul, mockup G): To pay = bills and rent months that need paying or are being checked; Paid = the rest -->
           <div class="seg" role="tablist" aria-label="Bills" v-if="paidCount">
-            <button type="button" role="tab" :class="{ on: tab === 'open' }" :aria-selected="String(tab === 'open')" @click="tab = 'open'">To pay ({{ openCount }})</button>
-            <button type="button" role="tab" :class="{ on: tab === 'paid' }" :aria-selected="String(tab === 'paid')" @click="tab = 'paid'">Paid ({{ paidCount }})</button>
+            <button type="button" role="tab" data-tour="tab-open" :class="{ on: tab === 'open' }" :aria-selected="String(tab === 'open')" @click="tab = 'open'">To pay ({{ openCount }})</button>
+            <button type="button" role="tab" data-tour="tab-paid" :class="{ on: tab === 'paid' }" :aria-selected="String(tab === 'paid')" @click="tab = 'paid'">Paid ({{ paidCount }})</button>
           </div>
 
           <div class="card empty" v-if="!info.bills.length && !rentMonths.length">
@@ -27,10 +32,10 @@
             <b>No bills yet</b>
             <span>When Widebed issues a utility bill for your unit, it shows here.</span>
           </div>
-          <div class="card empty" v-else-if="tab === 'paid' ? !paidGroups.length : !dueItems.length && !checking.length && !nextMonth">
+          <div class="card empty" v-else-if="tab === 'paid' ? !paidGroups.length : !dueItems.length && !checking.length">
             <span class="bubble" v-html="icon(tab === 'open' ? 'check' : 'doc')"></span>
             <b>{{ tab === 'open' ? 'Nothing to pay' : 'Nothing paid yet' }}</b>
-            <span>{{ tab === 'open' ? 'Every bill is paid. New bills and rent show here when they are due.' : 'Bills you have paid show here.' }}</span>
+            <span>{{ tab !== 'open' ? 'Bills you have paid show here.' : nextShows ? `Next rent bill shows on ${nextShows}.` : 'Every bill is paid. New bills and rent show here when they are due.' }}</span>
           </div>
 
           <!-- 15 Dec 2026 (Khairul, style J1): Paid = a timeline of payments by month paid; each payment shows its receipt and what it paid -->
@@ -42,14 +47,16 @@
                   <div class="card ti-card">
                     <div class="tih">
                       <b class="num">{{ rm(p.amount) }}</b>
-                      <button type="button" class="ti-rc" v-if="p.receiptNo" :disabled="rcBusy === p.receiptNo" @click="openReceipt(p.receiptNo)">{{ rcBusy === p.receiptNo ? 'Opening…' : p.receiptNo }}<span v-html="icon('chev', 15)"></span></button>
+                      <button type="button" class="ti-rc" v-if="p.receiptNo" :disabled="rcBusy === p.receiptNo" @click="openReceipt(p.receiptNo)">{{ rcBusy === p.receiptNo ? 'Opening…' : 'Receipt ' + p.receiptNo }}</button>
                       <span class="soft small" v-else>{{ p.other ? '' : 'No receipt' }}</span>
                     </div>
                     <p class="soft small ti-when">{{ p.other ? 'Paid earlier' : dayLong(p.date) + (p.mode ? ' · ' + p.mode : '') }}</p>
+                    <button type="button" class="ti-proof" v-if="p.proof" :disabled="rcBusy === p.proof" @click="openProof(p.proof)"><span v-html="icon('clip', 15)"></span>{{ rcBusy === p.proof ? 'Opening…' : 'Your proof of payment' }}</button>
                     <router-link class="ti-ln" v-for="(x, i) in p.items" :key="i" :to="x.type === 'rent' ? '/t/rent/' + x.key : '/t/bills/' + x.id">
                       <span class="bl-ic" :class="x.type === 'rent' ? 'rent' : x.kind" v-html="icon(x.type === 'rent' ? 'door' : kindIcon(x.kind), 16)"></span>
                       <span class="ti-w"><b>{{ x.type === 'rent' ? 'Rent · ' + x.label : x.label }}</b><small>{{ x.from && x.to ? range(x.from, x.to) : '' }}</small></span>
                       <span class="num">{{ rm(x.amount) }}</span>
+                      <span class="ti-go" v-html="icon('chev', 16)"></span>
                     </router-link>
                   </div>
                 </div>
@@ -86,10 +93,12 @@
                   <div class="card ti-card">
                     <div class="tih"><b class="num">{{ rm(p.amount) }}</b><span class="tag amber">Sent {{ short(p.date) }}</span></div>
                     <p class="ti-note wait"><span v-html="icon('clock', 15)"></span>Widebed is checking your receipt{{ p.mode ? ' (' + p.mode + ')' : '' }}.</p>
+                    <button type="button" class="ti-proof" v-if="p.proof" :disabled="rcBusy === p.proof" @click="openProof(p.proof)"><span v-html="icon('clip', 15)"></span>{{ rcBusy === p.proof ? 'Opening…' : 'Your proof of payment' }}</button>
                     <router-link class="ti-ln" v-for="(x, i) in p.items" :key="i" :to="x.type === 'rent' ? '/t/rent/' + x.key : '/t/bills/' + x.id">
                       <span class="bl-ic" :class="x.type === 'rent' ? 'rent' : x.kind" v-html="icon(x.type === 'rent' ? 'door' : kindIcon(x.kind), 16)"></span>
                       <span class="ti-w"><b>{{ x.type === 'rent' ? 'Rent · ' + x.label : x.label }}</b><small>{{ x.from && x.to ? range(x.from, x.to) : '' }}</small></span>
                       <span class="num">{{ rm(x.amount) }}</span>
+                      <span class="ti-go" v-html="icon('chev', 16)"></span>
                     </router-link>
                   </div>
                 </div>
@@ -97,12 +106,8 @@
             </template>
           </template>
 
-          <!-- 15 Dec 2026: next month's rent, one line (its page has the invoice and Pay early) -->
-          <router-link v-if="tab === 'open' && nextMonth" :to="'/t/rent/' + nextMonth.key" class="next-rent">
-            <span class="bl-ic rent" v-html="icon('door', 17)"></span>
-            <span class="nr-txt"><b>Next: {{ nextMonth.label }} · {{ monthRange(nextMonth) }}</b><small>{{ rm(nextMonth.toPay) }} · due by {{ dueDay(nextMonth) }} · invoice ready</small></span>
-            <span class="chev" v-html="icon('chev', 18)"></span>
-          </router-link>
+          <!-- 18 Dec 2026 (Khairul): a rent bill shows 7 days before it is due; until then, the day it will -->
+          <p class="soft small lease-note" v-if="tab === 'open' && nextShows && !rentPayable.length && (dueItems.length || checking.length)">Next rent bill shows on {{ nextShows }}.</p>
           <p class="soft small lease-note" v-if="info.rent && tab === 'open'">{{ info.rent.term }} · {{ longDay(info.rent.from) }} to {{ longDay(info.rent.to) }}{{ info.rent.shortened ? ` (shortened, was ${longDay(info.rent.shortened.was)})` : '' }}. Rent is due on the first day of each month.</p>
         </template>
 
@@ -110,11 +115,11 @@
         <template v-else>
           <!-- step-head: white while it sits on the dark photo (lib/band.js) -->
           <div class="step-head stack" style="gap: 8px">
-            <button type="button" class="back" @click="stopPay"><span v-html="icon('chevl', 20)"></span>Bills</button>
+            <button type="button" class="back" data-tour="pay-back" @click="stopPay"><span v-html="icon('chevl', 20)"></span>Bills</button>
             <div><h1 class="hi">Pay your bills</h1><p class="soft">Tick the bills you are paying.</p></div>
           </div>
 
-          <div class="stack" style="gap: 10px">
+          <div class="stack" data-tour="pay-list" style="gap: 10px">
             <!-- 15 Dec 2026: rent months (oldest first: ticking a month ticks the earlier ones, unticking one unticks the later ones) -->
             <button v-for="m in rentPayable" :key="'r' + m.key" type="button" class="choice" :class="{ on: rentPick[m.key] }" :aria-pressed="String(!!rentPick[m.key])" :disabled="up.busy" @click="toggleRent(m)">
               <span class="bubble sm rent" v-html="icon('door', 20)"></span>
@@ -214,9 +219,14 @@ import { fakeProgress } from '@/lib/progress.js';
 import Loader from '@/components/Loader.vue';
 import PayMethodSheet from '@/components/PayMethodSheet.vue';
 import Viewer from '@/components/Viewer.vue';
-import { tcall, tenant } from '@/lib/tenant.js';
+import { proofItems } from '@/lib/proof.js';
+import { tcall, bookingRef } from '@/lib/tenant.js';
+import OtherStayBills from '@/components/OtherStayBills.vue';
+import StaySwitcher from '@/components/StaySwitcher.vue';
 import { live } from '@/lib/live.js';
 import { rm } from '@/lib/format.js';
+import { demoing } from '@/lib/tour.js';
+import { sampleBills } from '@/data/sample-bills.js';
 import { icon } from '@/lib/icons.js';
 
 const FULL = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
@@ -226,24 +236,31 @@ const short = (d, withYear) => (isDay(d) ? `${+d.slice(8, 10)} ${MON[+d.slice(5,
 const r2 = v => Math.round((Number(v) || 0) * 100) / 100;
 
 export default {
-  components: { Loader, PayMethodSheet, Viewer },
-  data() { return { loading: true, error: '', info: null, msg: '', paying: false, pick: {}, rentPick: {}, tab: 'open', rcView: null, rcBusy: '', rcError: '', method: '', acct: 0, abDir: 'ab-next', copied: '', sheet: false, up: { busy: false, pct: 0, error: '', file: null, preview: '' }, rm }; },
+  components: { Loader, PayMethodSheet, Viewer, OtherStayBills, StaySwitcher },
+  data() { return { loading: true, error: '', real: null, msg: '', paying: false, pick: {}, rentPick: {}, tab: 'open', rcView: null, rcBusy: '', rcError: '', method: '', acct: 0, abDir: 'ab-next', copied: '', sheet: false, up: { busy: false, pct: 0, error: '', file: null, preview: '' }, rm }; },
   // The account box slides the way the picked tile is (a later bank from the right, an earlier one from the left)
   watch: {
+    // A tutorial starting or ending swaps between the sample and the tenant's own bills: start from the list, nothing picked
+    demo() {
+      this.stopPay(); Object.assign(this, { tab: 'open', msg: '', pick: {}, rentPick: {}, method: '', acct: 0 });
+    },
     acct(n, o) { this.abDir = n >= o ? 'ab-next' : 'ab-prev'; }
 
   },
   computed: {
+    demo: () => demoing(),
+    // What the page shows: the tenant's bills, or the sample ones while a tutorial runs
+    info() { return this.demo ? sampleBills() : this.real; },
     payable() { return (this.info?.bills || []).filter(b => b.canPay); },
     picked() { return this.payable.filter(b => this.pick[b.id]); },
-    // 15 Dec 2026: rent months (api/_rent.js). rentPayable = what may be paid now (up to next month), oldest first.
+    // 15 Dec 2026: rent months (api/_rent.js). rentPayable = what may be paid now (the months shown), oldest first.
     rentMonths() { return this.info?.rent?.months || []; },
     rentPayable() { return this.rentMonths.filter(m => m.canPay); },
     rentPicked() { return this.rentPayable.filter(m => this.rentPick[m.key]); },
     total() { return r2(this.picked.reduce((a, b) => a + b.left - b.waiting, 0) + this.rentPicked.reduce((a, m) => a + m.toPay, 0)); },
-    // The list: rent months as cards (due, late, being checked; next month is the line under them) and the utility bills
+    // The list: rent months as cards (due, late, being checked) and the utility bills
     items() {
-      const rent = this.rentMonths.filter(m => m.state !== 'next' || m.waiting > 0 || m.paid > 0).map(m => ({ id: 'r' + m.key, m, open: m.state !== 'paid', at: m.from }));
+      const rent = this.rentMonths.map(m => ({ id: 'r' + m.key, m, open: m.state !== 'paid', at: m.from }));
       const bills = (this.info?.bills || []).map(b => ({ id: b.id, b, open: b.status !== 'paid', at: b.lines.map(l => l.from).filter(isDay).sort()[0] || '' }));
       const rank = x => (x.m ? (x.m.state === 'checking' ? 1 : 0) : (x.b.canPay ? 0 : 1));
       const open = [...rent, ...bills].filter(x => x.open).sort((x, y) => rank(x) - rank(y) || String(x.at).localeCompare(String(y.at)));
@@ -251,11 +268,11 @@ export default {
       return { open, paid };
     },
     shownItems() { return this.tab === 'paid' ? this.items.paid : this.items.open; },
-    nextMonth() { return this.rentMonths.find(m => m.state === 'next' && !(m.waiting > 0) && !(m.paid > 0)) || null; },
+    nextShows() { const d = this.info?.rent?.nextShows; return d ? this.short(d) : ''; },
     openCount() { return this.dueItems.length + this.checking.length; },
     // 15 Dec 2026 (style K2): what is still to pay, oldest first. Rent: one line for the month (its other charges named under it).
     dueItems() {
-      const rent = this.rentMonths.filter(m => m.canPay && m.state !== 'next').map(m => {
+      const rent = this.rentPayable.map(m => {
         const extra = m.lines.filter(l => l.kind !== 'rent').map(l => l.label);
         return { id: 'r' + m.key, to: '/t/rent/' + m.key, at: m.from, amount: m.toPay, late: m.state === 'late', tag: m.state === 'late' ? 'Late' : `Due by ${this.dueDay(m)}`,
           rejected: m.rejected, waiting: m.waiting,
@@ -278,8 +295,8 @@ export default {
       }
       return out;
     },
-    dueCount() { return this.payable.length + this.rentMonths.filter(m => m.canPay && m.state !== 'next').length; },
-    ref() { return tenant.s?.bookingNo || ''; },
+    dueCount() { return this.payable.length + this.rentPayable.length; },
+    ref() { return bookingRef(); },
     // Bank transfer: the branch's accounts (an older server sends only one, as bankName / accountNo) and the one picked
     accounts() {
       const p = this.info?.pay; if (!p) return [];
@@ -325,7 +342,9 @@ export default {
     dayLong(d) { return short(d, true); },
     short(d) { return short(d, String(d || '').slice(0, 4) !== String(new Date().getFullYear())); },
     // 15 Dec 2026: an RC receipt from the Paid tab, drawn from the values the PMS printed (lib/receipt-pdf.js)
+    holdLinks(e) { if (this.demo && e.target.closest('a')) e.preventDefault(); },
     async openReceipt(no) {
+      if (this.demo) return;
       this.rcBusy = no; this.rcError = '';
       try {
         const [r, pdf] = await Promise.all([tcall('receipt', { no }), import('@/lib/receipt-pdf.js')]);
@@ -337,13 +356,22 @@ export default {
         this.rcError = `The receipt could not be opened just now: ${e.message || e}`;
       } finally { this.rcBusy = ''; }
     },
-    closeReceipt() { if (this.rcView) URL.revokeObjectURL(this.rcView.url); this.rcView = null; },
+    closeReceipt() { if (this.rcView?.url) URL.revokeObjectURL(this.rcView.url); this.rcView = null; },
+    async openProof(payId) {
+      if (this.demo) return;
+      this.rcBusy = payId; this.rcError = '';
+      try { const items = proofItems((await tcall('proof', { payId })).files); this.closeReceipt(); this.rcView = { items }; }
+      catch (e) {
+        if (e.signedOut) return this.$router.replace({ path: '/t/login', query: { note: e.code || 'signin' } });
+        this.rcError = `Your file could not be opened just now: ${e.message || e}`;
+      } finally { this.rcBusy = ''; }
+    },
     // 15 Dec 2026: rent months
     rentIcon(k) { return { rent: 'door', deposit: 'shield', commission: 'user' }[k] || 'doc'; },
     monthRange(m) { return this.range(m.from, m.to); },
     dueDay(m) { return short(m.from, m.from.slice(0, 4) !== String(new Date().getFullYear())); },
     longDay(d) { return short(d, true); },
-    rentText(m) { return { paid: 'Paid', checking: 'Being checked', late: 'Late', due: `Due by ${this.dueDay(m)}`, next: `Due by ${this.dueDay(m)}` }[m.state] || ''; },
+    rentText(m) { return { paid: 'Paid', checking: 'Being checked', late: 'Late', due: `Due by ${this.dueDay(m)}` }[m.state] || ''; },
     rentChip(m) { return { paid: 'green', checking: 'amber', late: 'red' }[m.state] || 'coral'; },
     // Ticking a month ticks every earlier one; unticking one unticks the later ones (paid in order, api/_rent.js rentPicked)
     toggleRent(m) {
@@ -362,7 +390,8 @@ export default {
     statusText(b) { return b.status === 'paid' ? 'Paid' : b.waiting > 0 && !b.canPay ? 'Being checked' : b.status === 'partly' ? `${rm(b.left)} left` : 'Unpaid'; },
     chipOf(b) { return b.status === 'paid' ? 'green' : b.waiting > 0 && !b.canPay ? 'amber' : 'coral'; },
     apply(info) {
-      this.info = info;
+      this.real = info;
+      if (this.demo) return;               // the sample is on screen: leave its ticks and tabs alone
       if (this.paying && !this.payable.length && !(info.rent?.months || []).some(m => m.canPay)) this.stopPay();
       for (const id of Object.keys(this.pick)) if (!this.payable.some(b => b.id === id)) delete this.pick[id];
       // A rent month no longer payable drops out, and with it every later one (they are paid in order)
@@ -389,15 +418,15 @@ export default {
     },
     // A quiet refresh never takes away a receipt the tenant is sending
     async quiet() {
-      if (this.loading || this.up.busy || !this.info) return;
-      try { const info = await tcall('bills'); if (JSON.stringify(info) !== JSON.stringify(this.info)) this.apply(info); }
+      if (this.loading || this.up.busy || !this.real) return;
+      try { const info = await tcall('bills'); if (JSON.stringify(info) !== JSON.stringify(this.real)) this.apply(info); }
       catch { /* signed out or offline: the next full load handles it */ }
     },
     startPay() {
       this.msg = ''; this.up.error = '';
       this.pick = Object.fromEntries(this.payable.map(b => [b.id, true]));
-      // Rent: the months already due are ticked; next month is there to tick (paying early)
-      this.rentPick = Object.fromEntries(this.rentPayable.map(m => [m.key, m.state !== 'next']));
+      // Rent: every month shown is ticked; the tenant may untick the later one
+      this.rentPick = Object.fromEntries(this.rentPayable.map(m => [m.key, true]));
       this.method = this.info.pay?.qr ? 'qr' : this.info.pay?.bank ? 'bank' : '';
       this.acct = 0;
       this.paying = true; window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -419,7 +448,7 @@ export default {
     },
     // The receipt goes straight to Drive (the server opens the upload), then the payment is recorded for Accounting
     async sendReceipt() {
-      const u = this.up, file = u.file; if (!file || u.busy) return;
+      const u = this.up, file = u.file; if (!file || u.busy || this.demo) return;
       const billIds = this.picked.map(b => b.id), rentKeys = this.rentPicked.map(m => m.key), method = this.method, amount = this.total, account = this.acct;
       if (!billIds.length && !rentKeys.length) return (u.error = 'Tick at least one bill or rent month to pay.');
       u.error = ''; u.busy = true;
@@ -448,8 +477,9 @@ export default {
 </script>
 
 <style scoped>
-.due { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
-.due .amount { line-height: 1.15; }
+/* .card.due, not .due: the timeline items also have the class "due" */
+.card.due { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.card.due .amount { line-height: 1.15; }
 .bl { display: flex; flex-direction: column; gap: 14px; padding: 18px; color: inherit; text-decoration: none; transition: box-shadow .15s, transform .15s; }
 .bl:hover { box-shadow: 0 0 0 1.5px #eee3dd, 0 6px 18px #0000000f; }
 .bl:active { transform: scale(.99); }
@@ -472,11 +502,6 @@ export default {
 .tag.red { background: var(--bad-bg); color: var(--bad); }
 .bl-grid { display: grid; gap: 16px; }
 /* 15 Dec 2026 (Khairul): one column on every screen (two columns left gaps or empty space in the shorter card) */
-.next-rent { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-radius: 16px; border: 1.5px dashed var(--line-2); background: #fffdfb; color: inherit; text-decoration: none; }
-.next-rent:hover { border-color: var(--tint-line); }
-.nr-txt { flex: 1; min-width: 0; display: grid; gap: 1px; }
-.nr-txt b { font-size: 14.5px; } .nr-txt small { font-size: 13px; color: var(--mute); }
-.next-rent .chev { display: inline-flex; color: var(--accent-ink); }
 .lease-note { margin: -4px 4px 0; }
 /* 15 Dec 2026 (style J1): Paid timeline. A line down the left, a dot per payment (green = has a receipt, grey = none) */
 .tl-grp { margin: 6px 4px -4px; font-size: 12px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--mute); }
@@ -496,13 +521,17 @@ export default {
 .ti-card { padding: 14px 16px 6px; }
 .tih { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .tih > b { font-size: 17px; font-weight: 800; }
-.ti-rc { display: inline-flex; align-items: center; gap: 2px; border: 0; background: none; padding: 4px 0 4px 6px; font: 700 13.5px var(--font); color: var(--accent-ink); cursor: pointer; }
+.ti-rc { display: inline-flex; align-items: center; gap: 2px; border: 1px solid var(--line-2); border-radius: 999px; background: none; padding: 5px 12px; font: 700 13.5px var(--font); color: var(--accent-ink); cursor: pointer; }
 .ti-when { margin: 2px 0 6px; }
+.ti-proof { display: inline-flex; align-items: center; gap: 6px; margin: 0 0 10px; border: 1px solid var(--line-2); border-radius: 999px; background: none; padding: 5px 12px; font: 700 13.5px var(--font); color: var(--accent-ink); cursor: pointer; }
 .ti-ln { display: flex; align-items: center; gap: 10px; padding: 9px 0; color: inherit; text-decoration: none; border-top: 1px dashed var(--line); }
 .ti-ln .bl-ic { width: 30px; height: 30px; border-radius: 9px; }
 .ti-w { flex: 1; min-width: 0; display: grid; gap: 1px; }
 .ti-w b { font-size: 14.5px; font-weight: 600; } .ti-w small { font-size: 12.5px; color: var(--mute); }
 .ti-ln .num { font-size: 14.5px; font-weight: 600; white-space: nowrap; }
+/* 23 Dec 2026: bill lines look tappable (arrow; a tint under the mouse) */
+.ti-go { display: inline-flex; flex: none; color: var(--mute); }
+@media (hover: hover) { .ti-ln:hover, .ti-rc:hover { background: #fbf1ec; } .ti-ln:hover { margin: 0 -8px; padding-left: 8px; padding-right: 8px; border-radius: 10px; } .ti-ln:hover .ti-go { color: var(--accent-ink); } }
 .bl-what { flex: 1; min-width: 0; display: grid; gap: 1px; }
 .bl-what b { font-size: 15px; font-weight: 700; }
 .bl-what small { font-size: 13px; color: var(--mute); }

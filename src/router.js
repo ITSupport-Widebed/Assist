@@ -9,6 +9,8 @@ const routes = [
   // Owners and tenants sign in on separate pages (Dec 2026 redesign)
   { path: '/login', component: () => import('@/pages/Login.vue'), meta: { public: true } },
   { path: '/register', component: () => import('@/pages/Register.vue'), meta: { public: true } },
+  // The password email's link (api/register.js): open whether or not someone is signed in on this device
+  { path: '/set-password', component: () => import('@/pages/SetPassword.vue'), meta: { public: true, open: true } },
   { path: '/verify', component: () => import('@/pages/Verify.vue'), meta: { verify: true } },
   { path: '/', redirect: '/home' },
   { path: '/home', component: () => import('@/pages/Home.vue'), meta: { title: 'Home' } },
@@ -22,6 +24,7 @@ const routes = [
   { path: '/terms', component: () => import('@/pages/Terms.vue'), meta: { title: 'Terms and Privacy', open: true } },
   { path: '/accept-terms', component: () => import('@/pages/AcceptTerms.vue'), meta: { gate: true } },
   { path: '/profile', component: () => import('@/pages/Profile.vue'), meta: { title: 'My account' } },
+  { path: '/tutorials', component: () => import('@/pages/TutorialGuide.vue'), meta: { title: 'Tutorial guide' } },
   // Tenant portal (booking no. + password, lib/tenant.js). Kept apart from the owner pages under /t/...
   { path: '/t/login', component: () => import('@/pages/tenant/Login.vue'), meta: { tenantLogin: true } },
   { path: '/t', redirect: '/t/stay' },
@@ -35,6 +38,7 @@ const routes = [
   { path: '/t/issues', component: () => import('@/pages/tenant/Issues.vue'), meta: { tenant: true, title: 'Issues' } },
   { path: '/t/issues/:id', component: () => import('@/pages/tenant/IssueChatPage.vue'), meta: { tenant: true, title: 'Chat' } },
   { path: '/t/help', component: () => import('@/pages/tenant/Help.vue'), meta: { tenant: true, title: 'Help' } },
+  { path: '/t/tutorials', component: () => import('@/pages/TutorialGuide.vue'), meta: { tenant: true, title: 'Tutorial guide' } },
   { path: '/t/account', component: () => import('@/pages/tenant/Account.vue'), meta: { tenant: true, title: 'My account' } },
   { path: '/:rest(.*)', redirect: '/' }
 ];

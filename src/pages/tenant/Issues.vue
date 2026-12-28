@@ -3,8 +3,9 @@
     <!-- Tenant portal, Issues (api/tenant.js -> api/_issues.js): report a problem; Widebed reviews it, then makes a ticket. Owners don't see it. -->
     <div class="page-head is-head">
       <div><h1 class="hi">Issues</h1><p class="soft">{{ summary }}</p></div>
-      <button v-if="info && !open && info.canNew" type="button" class="btn report top" @click="start"><span v-html="icon('plus', 20)"></span>Report an issue</button>
+      <button v-if="info && !open && info.canNew" type="button" class="btn report top" data-tour="report" @click="start"><span v-html="icon('plus', 20)"></span>Report an issue</button>
     </div>
+    <StaySwitcher />
     <Loader :loading="loading" :error="error" :count="2" :rows="3" @retry="load">
       <div v-if="info" class="stack" :class="{ switched }">
         <div v-if="msg" class="ok pop" role="status">✓ {{ msg }}</div>
@@ -20,7 +21,7 @@
           <div class="field"><label for="isBody">What happened?</label><textarea id="isBody" v-model="f.body" maxlength="3000" rows="4" placeholder="When it started and what you have tried"></textarea></div>
           <div class="field"><label for="isPhone">Phone number (you can skip this)</label><input id="isPhone" v-model.trim="f.phone" type="tel" inputmode="tel" maxlength="30" placeholder="So we can contact you" /></div>
           <div class="field"><span class="label">Photos (you can skip this)</span>
-            <div class="shots">
+            <div class="shots" data-tour="shots">
               <div v-for="(p, i) in photos" :key="p.url" class="shot"><img :src="p.url" :alt="'Photo ' + (i + 1)" /><button type="button" :disabled="busy" :aria-label="'Remove photo ' + (i + 1)" @click="drop(i)" v-html="icon('x', 16, 2.5)"></button></div>
               <label v-if="photos.length < 5" class="shot add" :class="{ disabled: busy }"><span v-html="icon('image', 24)"></span><span>Add</span><input type="file" accept="image/*" multiple hidden :disabled="busy" @change="pick" /></label>
             </div>
@@ -74,6 +75,7 @@
 </template>
 
 <script>
+import StaySwitcher from '@/components/StaySwitcher.vue';
 import { fakeProgress } from '@/lib/progress.js';
 import Loader from '@/components/Loader.vue';
 import { readSeen } from '@/lib/issue-seen.js';
@@ -89,7 +91,7 @@ const AREA_ICON = { Bedroom: 'bed', 'Bathroom / Toilet': 'bath', 'Living room': 
 const PAST = ['Completed', 'Declined', 'Closed'];
 const blank = () => ({ title: '', area: '', body: '', phone: '' });
 export default {
-  components: { Loader },
+  components: { StaySwitcher, Loader },
   data() { return { loading: true, error: '', info: null, open: false, f: blank(), busy: false, formErr: '', msg: '', photos: [], folder: null, pct: 0, seen: readSeen(), tab: 'open', switched: false, AREA_ICON }; },
   computed: {
     openList() { return (this.info?.issues || []).filter(t => !PAST.includes(t.status)); },
