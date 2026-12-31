@@ -230,6 +230,22 @@ const note = (role, uid, title, message, refId, extra = {}) => ({
   data: { recipientUid: uid || null, recipientRole: uid ? null : role, title: title.slice(0, 200), message: message.slice(0, 600), type: 'cleaning',
     link: uid ? '/Housekeeping/tasks' : '/Operations/housekeeping/requests', refId, readBy: [], starredBy: [], createdByUid: null, createdByName: 'Tenant portal', ...extra } });
 const dayText = d => { const M = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']; return isDay(d) ? `${+d.slice(8, 10)} ${M[+d.slice(5, 7) - 1]}` : d; };
+// 31 Dec 2026 (Khairul): emails to Operations. The automation app's "PMS Cleaning Emails" workflow writes and sends them;
+// this only says what happened and who gets it: everyone with the Operations role on that property.
+// CLEANING_WEBHOOK_URL unset = nothing is sent. Never fails the tenant's action.
+async function tellOps(c, event, id, propertyId, from) {
+  const url = process.env.CLEANING_WEBHOOK_URL || '', secret = process.env.CLEANING_WEBHOOK_SECRET || '';
+  if (!/^https:\/\//.test(url)) return;
+  try {
+    const ops = await query(c.k, 'users', [['role', 'EQUAL', 'operations']], 1000, ['active', 'email', 'properties']);
+    const to = ops.filter(u => u.active !== false && u.email && (u.properties || []).includes(propertyId)).map(u => u.email);
+    if (!to.length) return;
+    const body = JSON.stringify({ event, id, to, ...(from ? { from } : {}) });
+    const res = await fetch(url, { method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(8000), body,
+      headers: { 'Content-Type': 'application/json', ...(secret ? { 'X-Widebed-Signature': 'sha256=' + createHmac('sha256', secret).update(body).digest('hex') } : {}) } });
+    if (!res.ok) console.error('[cleaning mail] refused', res.status);
+  } catch (e) { console.error('[cleaning mail]', e.message); }
+}
 // The day and session asked for must be pickable and have a free place
 async function checkPick(c, b, date, slotId, exceptId) {
   if (!pickDays(c.cfg, b).includes(date)) throw new HttpError(400, 'That day can no longer be picked. Please choose another day.');
@@ -269,6 +285,7 @@ export async function requestCleaning(b, body) {
     { path: `cleaningRequests/${id}`, data: rec, exists: false, now: ['createdAt', 'updatedAt'] },
     { path: `tenantCleaning/${b.id}`, data: { lastRequestId: id, bookingNo: rec.bookingRef }, ...(lock ? { updateTime: lock.updateTime } : { exists: false }) },
     note('operations', null, `Cleaning request: ${rec.unitCode || 'a unit'}`, `${name} (booking ${rec.bookingRef}) asked for ${type.label} on ${dayText(date)} (${slot.label}), paying by ${payMethod === 'qr' ? 'QR after you accept' : payMethod === 'bank' ? 'bank transfer after you accept' : 'cash after the cleaning'}. Review it on Cleaning Requests.`, id)]);
+  await tellOps(c, 'requested', id, rec.propertyId);
 }
 
 export async function changeCleaning(b, body) {
@@ -285,6 +302,7 @@ export async function changeCleaning(b, body) {
     note('operations', null, `Cleaning changed: ${r.unitCode || 'a unit'}`, `${r.tenantName || 'The tenant'} moved their cleaning from ${dayText(r.date)} (${r.slotLabel}) to ${dayText(date)} (${slot.label})${paidOf(r) ? ' (already paid)' : ''}. Please accept it again on Cleaning Requests.`, r.id)];
   if (r.status === 'assigned' && r.assignedUid) writes.push(note('', r.assignedUid, `Cleaning moved: ${r.unitCode || ''}`, `The tenant moved the cleaning on ${dayText(r.date)} (${r.slotLabel}). It is no longer yours unless Operations assign it again.`, r.id));
   await commit(c.k, writes);
+  await tellOps(c, 'moved', r.id, r.propertyId, { date: r.date, slotLabel: r.slotLabel || '' });
 }
 
 // The tenant accepts the day Operations offered; it goes back to waiting for a housekeeper on that day
@@ -299,6 +317,7 @@ export async function acceptCleaningDay(b, body) {
     { path: `cleaningRequests/${r.id}`, mask: true, updateTime: t.updateTime, now: ['updatedAt'],
       data: { date: now.date, slotId: now.slotId, slotLabel: String(now.slotLabel || '').slice(0, 40), slotTime: String(now.slotTime || '').slice(0, 60), suggest: null, updatedBy: '', updatedByName: 'Tenant portal' } },
     note('operations', null, `New day accepted: ${r.unitCode || 'a unit'}`, `${r.tenantName || 'The tenant'} accepted ${dayText(now.date)} (${now.slotLabel}) instead of ${dayText(r.date)} (${r.slotLabel}). Please assign it on Cleaning Requests.`, r.id)]);
+  await tellOps(c, 'accepted', r.id, r.propertyId, { date: r.date, slotLabel: r.slotLabel || '' });
 }
 
 export async function cancelCleaning(b) {
@@ -311,6 +330,7 @@ export async function cancelCleaning(b) {
     note('operations', null, `Cleaning cancelled: ${r.unitCode || 'a unit'}`, `${r.tenantName || 'The tenant'} cancelled the cleaning on ${dayText(r.date)} (${r.slotLabel}).`, r.id)];
   if (r.status === 'assigned' && r.assignedUid) writes.push(note('', r.assignedUid, `Cleaning cancelled: ${r.unitCode || ''}`, `The tenant cancelled the cleaning on ${dayText(r.date)} (${r.slotLabel}).`, r.id));
   await commit(c.k, writes);
+  await tellOps(c, 'cancelled', r.id, r.propertyId);
 }
 
 // ---------- QR or bank transfer payment after Operations accept ----------
