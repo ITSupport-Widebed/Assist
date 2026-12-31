@@ -102,7 +102,10 @@ const online = r => r?.payMethod === 'qr' || r?.payMethod === 'bank';
 const paidOf = r => online(r) && !!r.offlinePaymentId && !r.payRejected;
 const beforeCutoff = r => Date.now() <= sessionStart(r.date, r.slotTime) - CUTOFF_MS;
 const blocking = r => !!r && (OPEN.includes(r.status) || (r.status === 'rejected' && paidOf(r)));
-const canChange = r => !!r && ((OPEN.includes(r.status) && beforeCutoff(r)) || (r.status === 'rejected' && paidOf(r)));
+// 31 Dec 2026 (Khairul): another day Operations offered (PMS lib/cleaning.js suggestDay): open while the request still waits
+// for review and the offered session has not started. The tenant accepts it, or picks another day, even inside 24 hours.
+const suggestOf = r => (r?.status === 'pending' && r.suggest?.date && sessionStart(r.suggest.date, r.suggest.slotTime) > Date.now() ? r.suggest : null);
+const canChange = r => !!r && ((OPEN.includes(r.status) && beforeCutoff(r)) || (r.status === 'rejected' && paidOf(r)) || !!suggestOf(r));
 const canCancel = r => !!r && OPEN.includes(r.status) && !paidOf(r) && beforeCutoff(r);
 const needsPay = r => !!r && r.status === 'assigned' && online(r) && (!r.offlinePaymentId || !!r.payRejected);
 const confirmed = b => lower(b.status) !== 'pending';   // 'pending' = Awaiting payment on the PMS
@@ -206,6 +209,7 @@ async function show(c, r) {
     payMethod: r.payMethod || '', amount: Number.isFinite(r.amount) ? r.amount : null, paid: paidOf(r), payStatus, payRejectReason,
     rejectReason: r.status === 'rejected' ? r.rejectReason || '' : '', cancelledByTenant: r.status === 'cancelled' && /tenant/i.test(r.closedByName || ''),
     canChange: canChange(r), canCancel: canCancel(r), needsPay: needsPay(r),
+    suggest: suggestOf(r) ? { date: r.suggest.date, slotId: r.suggest.slotId, slotLabel: r.suggest.slotLabel || '', slotTime: r.suggest.slotTime || '', note: String(r.suggest.note || '').slice(0, 300) } : null,
     review: reviewOf(r), canReview: canReview(r),
     changeUntil: OPEN.includes(r.status) ? new Date(sessionStart(r.date, r.slotTime) - CUTOFF_MS).toISOString() : '' };
 }
@@ -271,15 +275,30 @@ export async function changeCleaning(b, body) {
   const c = await ctx(b), r = c.cur;
   if (!canChange(r)) throw new HttpError(400, 'This cleaning can no longer be changed here (24 hours before it starts). Please contact Widebed.');
   const date = String(body.date || ''), slotId = String(body.slotId || '');
-  if (OPEN.includes(r.status) && date === r.date && slotId === r.slotId) throw new HttpError(400, 'That is already the day and time of your cleaning. Please choose a different one.');
+  // With another day on offer, keeping the tenant's own day is a valid answer
+  if (OPEN.includes(r.status) && !suggestOf(r) && date === r.date && slotId === r.slotId) throw new HttpError(400, 'That is already the day and time of your cleaning. Please choose a different one.');
   const slot = await checkPick(c, b, date, slotId, r.id);
   const t = await getDocTimed(c.k, `cleaningRequests/${r.id}`);
   const writes = [{ path: `cleaningRequests/${r.id}`, mask: true, updateTime: t.updateTime, now: ['updatedAt'],
     data: { date, slotId: slot.id, slotLabel: String(slot.label).slice(0, 40), slotTime: String(slot.time || '').slice(0, 60), status: 'pending',
-      assignedUid: '', assignedName: '', assignedBy: '', assignedByName: '', rejectReason: '', updatedBy: '', updatedByName: 'Tenant portal' } },
+      assignedUid: '', assignedName: '', assignedBy: '', assignedByName: '', rejectReason: '', suggest: null, updatedBy: '', updatedByName: 'Tenant portal' } },
     note('operations', null, `Cleaning changed: ${r.unitCode || 'a unit'}`, `${r.tenantName || 'The tenant'} moved their cleaning from ${dayText(r.date)} (${r.slotLabel}) to ${dayText(date)} (${slot.label})${paidOf(r) ? ' (already paid)' : ''}. Please accept it again on Cleaning Requests.`, r.id)];
   if (r.status === 'assigned' && r.assignedUid) writes.push(note('', r.assignedUid, `Cleaning moved: ${r.unitCode || ''}`, `The tenant moved the cleaning on ${dayText(r.date)} (${r.slotLabel}). It is no longer yours unless Operations assign it again.`, r.id));
   await commit(c.k, writes);
+}
+
+// The tenant accepts the day Operations offered; it goes back to waiting for a housekeeper on that day
+export async function acceptCleaningDay(b, body) {
+  const c = await ctx(b), r = c.cur, gone = 'That suggestion is no longer open. Please refresh the page.';
+  const s = suggestOf(r);
+  if (!s) throw new HttpError(409, gone);
+  const t = await getDocTimed(c.k, `cleaningRequests/${r.id}`), now = t?.data?.suggest;
+  // Changed or withdrawn since the tenant saw it
+  if (!now || now.date !== String(body.date || '') || now.slotId !== String(body.slotId || '')) throw new HttpError(409, gone);
+  await commit(c.k, [
+    { path: `cleaningRequests/${r.id}`, mask: true, updateTime: t.updateTime, now: ['updatedAt'],
+      data: { date: now.date, slotId: now.slotId, slotLabel: String(now.slotLabel || '').slice(0, 40), slotTime: String(now.slotTime || '').slice(0, 60), suggest: null, updatedBy: '', updatedByName: 'Tenant portal' } },
+    note('operations', null, `New day accepted: ${r.unitCode || 'a unit'}`, `${r.tenantName || 'The tenant'} accepted ${dayText(now.date)} (${now.slotLabel}) instead of ${dayText(r.date)} (${r.slotLabel}). Please assign it on Cleaning Requests.`, r.id)]);
 }
 
 export async function cancelCleaning(b) {

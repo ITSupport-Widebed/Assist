@@ -26,15 +26,24 @@
             <div v-if="r.payMethod"><small>Payment</small><b>{{ payText(r) }}</b></div>
           </div>
           <!-- 8 Dec 2026 (Khairul): the progress runs left to right, joined by a line -->
-          <div class="steps hsteps" v-if="['pending', 'assigned', 'done'].includes(r.status)">
+          <div class="steps hsteps" v-if="['pending', 'assigned', 'done'].includes(r.status) && !r.suggest">
             <div v-for="(s, i) in progress" :key="i" class="step" :class="s.state"><i v-html="s.state === 'done' ? icon('check', 15, 3) : String(i + 1)"></i>{{ s.label }}</div>
           </div>
-          <p class="soft small" v-if="r.status === 'pending'">Widebed will confirm your cleaning soon.{{ (r.payMethod === 'qr' || r.payMethod === 'bank') && !r.paid ? ` You pay by ${r.payMethod === 'qr' ? 'QR' : 'bank transfer'} once it is accepted.` : '' }}</p>
+          <p class="soft small" v-if="r.status === 'pending' && !r.suggest">Widebed will confirm your cleaning soon.{{ (r.payMethod === 'qr' || r.payMethod === 'bank') && !r.paid ? ` You pay by ${r.payMethod === 'qr' ? 'QR' : 'bank transfer'} once it is accepted.` : '' }}</p>
           <p class="soft small" v-if="r.status === 'assigned' && r.payMethod === 'cash'">Please pay {{ rm(r.amount) }} in cash to the housekeeper after the cleaning.</p>
           <p class="err" v-if="r.rejectReason">Reason: {{ r.rejectReason }}</p>
           <p class="soft small" v-if="r.status === 'rejected' && r.paid">You have already paid, so please pick another day below.</p>
-          <p class="soft small" v-if="r.changeUntil && (r.canChange || r.canCancel)">You can {{ r.canCancel ? 'change or cancel' : 'change' }} it until {{ when(r.changeUntil) }}.</p>
-          <p class="soft small" v-else-if="['pending', 'assigned'].includes(r.status) && !r.canChange">It starts in less than 24 hours. To change it, please contact Widebed.</p>
+          <p class="soft small" v-if="r.changeUntil && (r.canChange || r.canCancel) && !r.suggest">You can {{ r.canCancel ? 'change or cancel' : 'change' }} it until {{ when(r.changeUntil) }}.</p>
+          <p class="soft small" v-else-if="['pending', 'assigned'].includes(r.status) && !r.canChange && !r.suggest">It starts in less than 24 hours. To change it, please contact Widebed.</p>
+          <!-- 31 Dec 2026 (Khairul): Widebed offers another day. Accept it, or pick another on the calendar. -->
+          <div class="sg" v-if="r.suggest">
+            <b>Widebed suggests another day</b>
+            <s class="soft">{{ dayText(r.date) }}, {{ r.slotLabel }}</s>
+            <div class="sg-new">{{ dayText(r.suggest.date) }}, {{ r.suggest.slotLabel }}<small v-if="r.suggest.slotTime">{{ r.suggest.slotTime }}</small></div>
+            <p class="soft" v-if="r.suggest.note">“{{ r.suggest.note }}”</p>
+            <button type="button" class="btn block" :class="{ 'is-busy': busy }" :disabled="busy" @click="acceptDay">{{ busy ? 'Saving…' : 'Accept ' + shortDay(r.suggest.date) }}</button>
+            <button type="button" class="btn line block" :disabled="busy" @click="startChange">Select another day</button>
+          </div>
           <div v-if="formErr && !mode" class="err pop">{{ formErr }}</div>
           <!-- 8 Dec 2026 (Khairul): once Done, the tenant rates it once (stars, comment, photos). Final once sent. -->
           <!-- 8 Dec 2026 (Khairul, mockup A): the sent review as a tinted quote box; photos open in the Viewer (never a new tab) -->
@@ -54,7 +63,7 @@
             <button type="button" class="btn block" @click="openReview"><span v-html="icon('star', 20, 2)"></span>Rate this cleaning</button>
           </div>
           <div class="btn-row" v-if="r.canChange || r.canCancel">
-            <button type="button" class="btn light sm" v-if="r.canChange" :disabled="busy" @click="startChange">{{ r.status === 'rejected' ? 'Pick another day' : 'Change day or time' }}</button>
+            <button type="button" class="btn light sm" v-if="r.canChange && !r.suggest" :disabled="busy" @click="startChange">{{ r.status === 'rejected' ? 'Pick another day' : 'Change day or time' }}</button>
             <button type="button" class="btn line sm" v-if="r.canCancel" :disabled="busy" @click="ask = true">Cancel cleaning</button>
           </div>
         </section>
@@ -240,7 +249,7 @@
             <!-- At the end of the page, not floating over the calendar -->
             <div class="step-act">
               <button v-if="cur !== 'confirm'" type="button" class="btn block" :disabled="!canNext" @click="next">Next<span v-html="icon('chev', 20)"></span></button>
-              <button v-else class="btn block" :class="{ 'is-busy': busy }" :disabled="busy">{{ busy ? 'Sending…' : mode === 'change' ? 'Send new time' : 'Send my request' }}</button>
+              <button v-else class="btn block" :class="{ 'is-busy': busy }" :disabled="busy">{{ busy ? 'Sending…' : mode !== 'change' ? 'Send my request' : r && r.suggest ? sendText : 'Send new time' }}</button>
             </div>
           </template>
         </form>
@@ -335,6 +344,8 @@ export default {
     // Dec 2026: one question per screen. New request: day, time, type (only when there is a choice), check and send. Change: day, time, send.
     steps() { return this.mode === 'change' ? ['day', 'time', 'confirm'] : ['day', 'time', ...((this.info?.types || []).length > 1 ? ['type'] : []), 'confirm']; },
     cur() { return this.steps[Math.min(this.step, this.steps.length - 1)]; },
+    // Answering a suggested day: the button names what is sent
+    sendText() { return `Send ${this.dayText(this.f.date).replace(/ \d{4}$/, '')}, ${this.slotOf ? this.slotOf.label : ''}`; },
     canNext() { return this.cur === 'day' ? !!this.f.date : this.cur === 'time' ? !!this.f.slotId : this.cur === 'type' ? !!this.f.typeId : true; },
     slotOf() { return (this.info?.slots || []).find(s => s.id === this.f.slotId) || null; },
     // Where the request is: asked -> confirmed -> (paid by QR or bank transfer) -> cleaning day
@@ -380,8 +391,8 @@ export default {
     when: dateTime,
     // " (+RM 50.00)" after a type that costs more or less than the base (2 Dec 2026)
     addLabel(t) { const a = Number(t.add) || 0; return a ? ` (${a > 0 ? '+' : '-'}${rm(Math.abs(a))})` : ''; },
-    statusText(r) { return r.status === 'assigned' && r.needsPay ? 'Accepted: please pay' : STATUS[r.status] || r.status; },
-    chipOf(r) { return r.status === 'done' || (r.status === 'assigned' && !r.needsPay) ? 'green' : r.status === 'pending' || r.needsPay ? 'amber' : ''; },
+    statusText(r) { if (r.suggest) return 'Please reply'; return r.status === 'assigned' && r.needsPay ? 'Accepted: please pay' : STATUS[r.status] || r.status; },
+    chipOf(r) { return r.suggest ? 'amber' : r.status === 'done' || (r.status === 'assigned' && !r.needsPay) ? 'green' : r.status === 'pending' || r.needsPay ? 'amber' : ''; },
     payText(r) {
       const a = r.amount != null ? rm(r.amount) + ' · ' : '';
       if (r.payMethod === 'cash') return a + 'Cash after the cleaning';
@@ -391,7 +402,7 @@ export default {
       return a + (r.payStatus === 'Checked' ? 'Paid by ' + way : 'Paid by ' + way + ', being checked');
     },
     // 2 Dec 2026: when changing, the cleaning's own day and time can't be picked again (rejected ones may pick it)
-    isCurrent(d, s) { const r = this.r; return this.mode === 'change' && !!r && ['pending', 'assigned'].includes(r.status) && r.date === d && r.slotId === s; },
+    isCurrent(d, s) { const r = this.r; return this.mode === 'change' && !!r && !r.suggest && ['pending', 'assigned'].includes(r.status) && r.date === d && r.slotId === s; },
     freeOf(d, s) { return this.isCurrent(d, s) ? 0 : this.free[d]?.[s] || 0; },
     pickDay(d) { this.f.date = d; if (!(this.freeOf(d, this.f.slotId) > 0)) this.f.slotId = ''; },
     // The tutorial fills in the form and opens each step's screen itself, so Next and Back both work
@@ -559,6 +570,9 @@ export default {
         rv.error = e.message; if (e.status === 409) this.load();
       } finally { bar.stop(); rv.busy = false; }
     },
+    // "Mon 4 Jan"
+    shortDay(d) { return `${DOWL[new Date(d + 'T00:00:00Z').getUTCDay()].slice(0, 3)} ${+d.slice(8, 10)} ${MONTH[+d.slice(5, 7) - 1].slice(0, 3)}`; },
+    async acceptDay() { if (this.demo) return; const s = this.r.suggest; await this.run('cleaningAccept', { date: s.date, slotId: s.slotId }, 'Day confirmed. Widebed will assign your cleaning.'); },
     async cancel() { if (this.demo) return; await this.run('cleaningCancel', {}, 'Cleaning cancelled.'); this.ask = false; },
     // Keep the picked screenshot (with a preview) until Confirm payment
     pickSlip(e) {
@@ -625,6 +639,10 @@ export default {
 </script>
 
 <style scoped>
+.sg { display: grid; gap: 8px; padding: 14px; border-radius: 16px; background: var(--tint-2); }
+.sg-new { font-size: 20px; font-weight: 700; color: var(--accent-ink); }
+.sg-new small { display: block; font-size: 13px; font-weight: 400; color: var(--ink); }
+.sg p { margin: 0; overflow-wrap: anywhere; }
 .hsteps { grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 0; padding: 4px 0; }
 .hsteps .step { position: relative; flex-direction: column; gap: 8px; text-align: center; font-size: 14px; line-height: 1.3; }
 .hsteps .step i { position: relative; z-index: 1; }

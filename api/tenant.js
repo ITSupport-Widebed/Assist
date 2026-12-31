@@ -71,7 +71,7 @@ import { createHash, createHmac, randomBytes, randomInt, scrypt as scryptCb, tim
 import { promisify } from 'node:util';
 import { HttpError, pms, portal, getDoc, setDoc, deleteDoc, query, batchGet, lower, myDay, send, fail } from './_lib.js';
 import { day, nightsOf } from './_data.js';
-import { cleaningInfo, requestCleaning, changeCleaning, cancelCleaning, cleaningSlip, cleaningPaid, cleaningCash, cleaningReviewPhoto, reviewCleaning } from './_cleaning.js';
+import { cleaningInfo, requestCleaning, changeCleaning, cancelCleaning, acceptCleaningDay, cleaningSlip, cleaningPaid, cleaningCash, cleaningReviewPhoto, reviewCleaning } from './_cleaning.js';
 import { issuesInfo, raiseIssue, issuePhoto, issueChat, issueSend, issuePic } from './_issues.js';
 import { billsInfo, billSlip, billPaid, billDetail, proofFiles, rentMonthInfo, rentInvoiceInfo, receiptInfo } from './_bills.js';
 import { checkInInfo } from './_checkin.js';
@@ -429,9 +429,9 @@ export default async function handler(req, res) {
       }
       // Stage 2 (2 Dec 2026): Cleaning (api/_cleaning.js). Every change answers with the page's fresh state.
       case 'cleaning': { const { b } = await tenantOf(req, body); return send(res, 200, await cleaningInfo(b)); }
-      case 'cleaningRequest': case 'cleaningChange': case 'cleaningCancel': case 'cleaningPaid': case 'cleaningCash': case 'cleaningReview': {
-        const { b } = await (['cleaningRequest', 'cleaningChange'].includes(body.action) ? actingOn : tenantOf)(req, body);
-        const run = { cleaningRequest: requestCleaning, cleaningChange: changeCleaning, cleaningCancel: cancelCleaning, cleaningPaid, cleaningCash, cleaningReview: reviewCleaning }[body.action];
+      case 'cleaningRequest': case 'cleaningChange': case 'cleaningCancel': case 'cleaningAccept': case 'cleaningPaid': case 'cleaningCash': case 'cleaningReview': {
+        const { b } = await (['cleaningRequest', 'cleaningChange', 'cleaningAccept'].includes(body.action) ? actingOn : tenantOf)(req, body);
+        const run = { cleaningRequest: requestCleaning, cleaningChange: changeCleaning, cleaningCancel: cancelCleaning, cleaningAccept: acceptCleaningDay, cleaningPaid, cleaningCash, cleaningReview: reviewCleaning }[body.action];
         await run(b, body);
         return send(res, 200, await cleaningInfo(b));
       }

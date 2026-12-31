@@ -47,7 +47,7 @@ export function rentState(b, pays, today = myDay()) {
   Object.entries(cleanCharges(R.allMonthCharges(b))).forEach(([m, list]) => list.forEach(c => {
     rows[slot(m)].charges.push({ kind: kindOf(c.key), label: R.chargeLabel(c), amount: r2(c.amount) });
   }));
-  const carry = R.withCarry(rows.map(r => ({ paid: r3(r.paid), due: r3(r.x.rent + r.charges.reduce((t, c) => t + c.amount, 0)) })));
+  const carry = R.withCarry(rows.map(r => ({ paid: r3(r.paid), due: r3(r.x.rent + r.charges.reduce((t, c) => t + c.amount, 0)) })), b.carryForward !== false);
   let cur = 0;
   rows.forEach((r, i) => { if (r.x.from <= today) cur = i; });
   const rejectedFor = key => pays.filter(p => p.status === 'Rejected' && tenantRent(p).some(t => t.key === key))
