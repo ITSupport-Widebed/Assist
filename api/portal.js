@@ -38,7 +38,7 @@ function grossOf(b, src) {
 }
 // The booking fields stays() and grossOf() use. KEEP IN STEP with them: a field missing here simply reads as empty.
 const OFFLINE_FIELDS = ['status', 'arrival', 'departure', 'nights', 'ezeeReservationNo', 'longTerm', 'monthlyRent', 'rental'];
-const EZEE_FIELDS = ['status', 'arrival', 'departure', 'nights', 'reservationNo', 'allRoomCharges', 'edits.allRoomCharges'];
+const EZEE_FIELDS = ['status', 'arrival', 'departure', 'nights', 'reservationNo', 'allRoomCharges', 'edits.allRoomCharges', 'fromPms'];
 async function stays(rows) {
   const k = pms(), months = monthsBack(14, 3), out = [];
   await Promise.all(rows.map(async r => {
@@ -51,7 +51,7 @@ async function stays(rows) {
       if (r.from && b.arrival < r.from) return;
       out.push({ unit: r.code, property: r.property, arrival: String(b.arrival).slice(0, 10), departure: String(b.departure).slice(0, 10), nights: nightsOf(b.arrival, b.departure, b.nights), source: src, ...grossOf(b, src) });
     };
-    off.forEach(b => add(b, 'Widebed')); ez.filter(b => !have.has(String(b.reservationNo || b.id))).forEach(b => add(b, 'eZee'));
+    off.forEach(b => add(b, 'Widebed')); ez.filter(b => !b.fromPms && !have.has(String(b.reservationNo || b.id))).forEach(b => add(b, 'eZee'));
   }));
   // Units are read at the same time and finish in any order: the full sort keeps the list in the same order on every read, so
   // live data (src/lib/live.js) only sees a change when something really changed
