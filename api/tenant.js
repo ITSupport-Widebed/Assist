@@ -21,10 +21,12 @@
 //                                            'already_issued'), so a re-run never logs the tenant out. Staff use Reset after that.
 // Staff (PMS booking drawer and Booking settings; Authorization: Bearer <PMS Firebase ID token>, called from the PMS site):
 //   status { bookingId }   -> { issued, issuedAt, issuedBy, via, loginFrom, loginUntil, daysAfter, canReset, link,
-//                                loginEmailSent, loginEmailSentAt }   the last two read tenantPortalLoginSent(At), which the
+//                                loginEmailSent, loginEmailSentAt, loginEmailError }   for a password staff made: whether that
+//                                email went out (kept below). Otherwise they read tenantPortalLoginSent(At), which the
 //                                automation writes on the PMS booking after it emails the login (true only for the booking's
 //                                CURRENT arrival date, so a changed check-in date shows "not sent" again)
-//   reset  { bookingId }   -> { bookingNo, password, link, loginFrom, loginUntil }   Directors, Branch Directors and Operations;
+//   reset  { bookingId }   -> { bookingNo, password, link, loginFrom, loginUntil, issuedAt, emailSent, emailSentAt, emailError }
+//                                                                                    Directors, Branch Directors and Operations;
 //                                                                                    non-Directors only on their own properties
 //   sendLoginEmail { bookingId, password }   -> { sent, to }   same roles as reset. Re-sends the login the automation already
 //                                                               knows how to email, for a password already made this session
@@ -43,6 +45,8 @@
 // Where things are kept (the PORTAL Firestore; its rules refuse every browser request, so only this server reads them):
 //   tenantPasswords/{bookingId}  { hash, v, issuedAt, issuedBy, via, bookingNo }   hash = scrypt with its own salt; v goes up on
 //                                every reset, and a session made with an older v stops working (old phones are logged out)
+//                                also { emailV, emailOk, emailAt, emailError, emailArrival }: the last staff login email, for
+//                                password version emailV and that arrival date (29 Dec 2026)
 //   tenantSettings/main          { daysAfter, daysBefore, updatedAt, updatedBy }
 //   loginGuard/t_<hash of booking no.> and loginGuard/i_<hash of address>   wrong-password counts (shared address count with owners)
 // The password itself is never stored or logged. The PMS is read with PMS_ADMIN_JSON; the PMS is only written by Cleaning and Issues.
@@ -344,9 +348,10 @@ const linkOf = (req, no) => {
 };
 async function issueFor(b, by, via) {
   const password = newPassword(), old = await getDoc(portal(), `tenantPasswords/${b.id}`);
-  await setDoc(portal(), `tenantPasswords/${b.id}`, { hash: await hashPassword(password), v: (old?.v || 0) + 1, issuedAt: new Date().toISOString(),
+  const v = (old?.v || 0) + 1, issuedAt = new Date().toISOString();
+  await setDoc(portal(), `tenantPasswords/${b.id}`, { hash: await hashPassword(password), v, issuedAt,
     issuedBy: String(by || '').slice(0, 120), via, bookingNo: b.bookingNo || '' });
-  return password;
+  return { password, v, issuedAt };
 }
 // The tenant's name/email: tenants/{tenantId}/private/contact, or offlineBookings/{id}/private/contact for bookings
 // with no linked tenant (Willow imports). Same two places and the same fallback order as "My stay" (stay() above).
@@ -375,10 +380,21 @@ async function sendLoginEmailNow(b, password, link, w) {
   if (!r.ok) throw new TenantError(502, 'The automation did not accept this — check its Executions page.', { code: 'rejected' });
   return email;
 }
-// Best-effort: tell a Widebed Automation webhook a STAFF Make/Reset just happened, so it can email the tenant their
-// login straight away. Never throws — a staff password reset must never fail because the automation is slow or down.
-async function notifyAutomation(b, password, link, w) {
-  try { await sendLoginEmailNow(b, password, link, w); } catch { /* best-effort */ }
+// Remembers how the login email for password version v went, so the PMS shows the same status after a refresh. Never throws:
+// the email has already gone (or not) by now.
+async function keepEmailResult(b, v, error) {
+  const emailAt = new Date().toISOString();
+  try { await setDoc(portal(), `tenantPasswords/${b.id}`, { emailV: v, emailOk: !error, emailAt, emailError: error || '', emailArrival: day(b.arrival) || '' }); } catch { /* status only */ }
+  return emailAt;
+}
+// Tell a Widebed Automation webhook a STAFF Make/Reset just happened, so it can email the tenant their login straight away.
+// Never throws (a staff password reset must never fail because the automation is slow or down): it answers how it went.
+async function notifyAutomation(b, password, link, w, v) {
+  let error = '';
+  try { await sendLoginEmailNow(b, password, link, w); }
+  catch (e) { error = e instanceof TenantError ? e.message : 'The email could not be sent. Try again in a moment.'; }
+  const at = await keepEmailResult(b, v, error);
+  return { emailSent: !error, emailSentAt: error ? '' : at, emailError: error };
 }
 
 // Staff and the other bookings on a login. Every booking touched must be one the person may reset passwords for.
@@ -470,7 +486,7 @@ export default async function handler(req, res) {
         if (await getDoc(portal(), `tenantPasswords/${b.id}`)) throw new TenantError(409, 'A password was already issued for this booking. Staff can reset it on the booking in the PMS.', { code: 'already_issued' });
         const set = await settings(), w = windowOf(b, set.daysAfter, set.daysBefore);
         if (!w) throw new TenantError(400, 'This booking has no dates.', { code: 'no_dates' });
-        const password = await issueFor(b, 'Check-in email', 'automation');
+        const { password } = await issueFor(b, 'Check-in email', 'automation');
         return send(res, 200, { bookingNo: b.bookingNo || no, password, link: linkOf(req, b.bookingNo || no), loginFrom: w.from, loginUntil: w.until });
       }
 
@@ -484,18 +500,21 @@ export default async function handler(req, res) {
           // True only for the booking's CURRENT arrival date — the automation writes this field each time it sends, so a
           // changed check-in date (or a booking that has never had the email) shows as not sent again.
           const sentForArrival = !!b.tenantPortalLoginSent && b.tenantPortalLoginSent === day(b.arrival);
+          // 29 Dec 2026: a password made by staff is emailed by reset / sendLoginEmail, so their own result comes first
+          const own = !!pw?.emailV && pw.emailV === pw.v && pw.emailArrival === (day(b.arrival) || '');
+          const mail = own ? { loginEmailSent: !!pw.emailOk, loginEmailSentAt: pw.emailOk ? pw.emailAt || '' : '', loginEmailError: pw.emailOk ? '' : pw.emailError || '' }
+            : { loginEmailSent: sentForArrival, loginEmailSentAt: sentForArrival ? (b.tenantPortalLoginSentAt || '') : '', loginEmailError: '' };
           return send(res, 200, { issued: !!pw, issuedAt: pw?.issuedAt || '', issuedBy: pw?.issuedBy || '', via: pw?.via || '', loginFrom: w?.from || '', loginUntil: w?.until || '',
-            daysAfter: set.daysAfter, canReset: ok, link: no ? linkOf(req, no) : '',
-            loginEmailSent: sentForArrival, loginEmailSentAt: sentForArrival ? (b.tenantPortalLoginSentAt || '') : '' });
+            daysAfter: set.daysAfter, canReset: ok, link: no ? linkOf(req, no) : '', ...mail });
         }
         if (!ok) throw new HttpError(403, 'You can reset tenant passwords only for your own properties.');
         if (cancelled(b)) throw new HttpError(400, 'This booking is cancelled.');
         if (!no) throw new HttpError(400, 'This booking has no booking no.');
         const dup = await bookingByNo(normNo(no));   // two live bookings with this no. -> 409 from bookingByNo
         if (dup && dup.id !== b.id) throw new HttpError(409, 'Another live booking has the same booking no. Fix that first.');
-        const password = await issueFor(b, s.name, 'staff'), link = linkOf(req, no);
-        await notifyAutomation(b, password, link, w);
-        return send(res, 200, { bookingNo: no, password, link, loginFrom: w?.from || '', loginUntil: w?.until || '' });
+        const { password, v, issuedAt } = await issueFor(b, s.name, 'staff'), link = linkOf(req, no);
+        const mail = await notifyAutomation(b, password, link, w, v);
+        return send(res, 200, { bookingNo: no, password, link, loginFrom: w?.from || '', loginUntil: w?.until || '', issuedAt, ...mail });
       }
 
       case 'links': case 'linkAdd': case 'linkRemove': {
@@ -512,9 +531,10 @@ export default async function handler(req, res) {
         if (!password) throw new HttpError(400, 'No password to send.');
         const pwDoc = await getDoc(portal(), `tenantPasswords/${b.id}`);
         if (!pwDoc || !(await checkPassword(password, pwDoc.hash))) throw new HttpError(400, 'That password is no longer current. Make or reset it again first.');
-        const set = await settings(), w = windowOf(b, set.daysAfter);
+        const set = await settings(), w = windowOf(b, set.daysAfter, set.daysBefore);
         const email = await sendLoginEmailNow(b, password, linkOf(req, b.bookingNo || ''), w);
-        return send(res, 200, { sent: true, to: email });
+        const sentAt = await keepEmailResult(b, pwDoc.v, '');
+        return send(res, 200, { sent: true, to: email, sentAt });
       }
 
       case 'settings': case 'saveSettings': {
